@@ -311,7 +311,7 @@ class PeftModel(PushToHubMixin, torch.nn.Module):
             save_embedding_layers (`Union[bool, str]`, *optional*, defaults to `"auto"`):
                 If `True`, save the embedding layers in addition to adapter weights. If `auto`, checks the common
                 embedding layers `peft.utils.other.EMBEDDING_LAYER_NAMES` in config's `target_modules` when available.
-                and automatically sets the boolean flag. This only works for 🤗 transformers models.
+                and automatically sets the boolean flag. This only works for ðŸ¤— transformers models.
             is_main_process (`bool`, *optional*):
                 Whether the process calling this is the main process or not. Will default to `True`. Will not save the
                 checkpoint if not on the main process, which is important for multi device setups (e.g. DDP).
@@ -487,7 +487,7 @@ class PeftModel(PushToHubMixin, torch.nn.Module):
 
         Args:
             model ([`torch.nn.Module`]):
-                The model to be adapted. For 🤗 Transformers models, the model should be initialized with the
+                The model to be adapted. For ðŸ¤— Transformers models, the model should be initialized with the
                 [`~transformers.PreTrainedModel.from_pretrained`].
             model_id (`str` or `os.PathLike`):
                 The name of the PEFT configuration to use. Can be either:
@@ -1867,7 +1867,7 @@ class PeftModel(PushToHubMixin, torch.nn.Module):
         """
         Merge the active adapters into the base model.
 
-        Merging is supported by most PEFT methods that add weights to the base model, like LoRA, IA³, or OFT. For
+        Merging is supported by most PEFT methods that add weights to the base model, like LoRA, IAÂ³, or OFT. For
         prompt learning methods (e.g. prompt tuning) and for adaption prompt, merging is not supported and a
         `TypeError` is raised.
 
@@ -1896,7 +1896,7 @@ class PeftModel(PushToHubMixin, torch.nn.Module):
         """
         Unmerge the adapters from the base model.
 
-        Unmerging is supported by most PEFT methods that add weights to the base model, like LoRA, IA³, or OFT. For
+        Unmerging is supported by most PEFT methods that add weights to the base model, like LoRA, IAÂ³, or OFT. For
         prompt learning methods (e.g. prompt tuning) and for adaption prompt, unmerging is not supported and a
         `TypeError` is raised.
 
@@ -2737,7 +2737,7 @@ class PeftModelForSeq2SeqLM(PeftModel):
                 )
                 kwargs["attention_mask"] = torch.cat((prefix_attention_mask, attention_mask), dim=1)
 
-            prompts = self.get_prompt(batch_size=batch_size)
+            prompts = self.get_prompt(batch_size=batch_size, task_ids=task_ids)
             prompts = prompts.to(inputs_embeds.dtype)
             inputs_embeds = torch.cat((prompts[:, : peft_config.num_virtual_tokens], inputs_embeds), dim=1)
 
@@ -3250,6 +3250,8 @@ class PeftModelForQuestionAnswering(PeftModel):
         kwargs.update(
             {
                 "attention_mask": attention_mask,
+
+                "task_ids": task_ids,
                 "start_positions": start_positions,
                 "end_positions": end_positions,
                 "output_attentions": output_attentions,
@@ -3271,7 +3273,7 @@ class PeftModelForQuestionAnswering(PeftModel):
                 ).long()
             if inputs_embeds is None:
                 inputs_embeds = self.word_embeddings(input_ids)
-            prompts = self.get_prompt(batch_size=batch_size)
+            prompts = self.get_prompt(batch_size=batch_size, task_ids=task_ids)
             prompts = prompts.to(inputs_embeds.dtype)
             inputs_embeds = torch.cat((prompts, inputs_embeds), dim=1)
             return self.base_model(inputs_embeds=inputs_embeds, **kwargs)
@@ -3442,7 +3444,7 @@ class PeftModelForFeatureExtraction(PeftModel):
         else:
             if inputs_embeds is None:
                 inputs_embeds = self.word_embeddings(input_ids)
-            prompts = self.get_prompt(batch_size=batch_size)
+            prompts = self.get_prompt(batch_size=batch_size, task_ids=task_ids)
             prompts = prompts.to(inputs_embeds.dtype)
             inputs_embeds = torch.cat((prompts, inputs_embeds), dim=1)
             return self.base_model(inputs_embeds=inputs_embeds, **kwargs)
