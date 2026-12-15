@@ -1031,17 +1031,16 @@ class PeftModel(PushToHubMixin, torch.nn.Module):
         was_disabled = self._adapters_disabled
         if self.peft_config[self.active_adapter].is_prompt_learning:
             try:
-                # TODO: consider replacing this patching of methods with a more robust mechanism: setting a flag and
-                # letting the underlying methods deal with it, same as how LoRA does it.
+                # Prompt-learning task heads (TOKEN_CLS, QUESTION_ANS, FEATURE_EXTRACTION) do not have
+                # their own prepare_inputs_for_generation, and the base classification models also lack it.
+                # Patch only forward; keep a flag so the base model path is used without trying to restore a
+                # non-existent prepare_inputs_for_generation.
                 old_forward = self.forward
                 self.forward = self.base_model.forward
-                old_prepare_inputs_for_generation = self.prepare_inputs_for_generation
-                self.prepare_inputs_for_generation = self.base_model.prepare_inputs_for_generation
                 self._adapters_disabled = True
                 yield
             finally:
                 self.forward = old_forward
-                self.prepare_inputs_for_generation = old_prepare_inputs_for_generation
                 self._adapters_disabled = was_disabled
 
         elif self.peft_config[self.active_adapter].is_adaption_prompt:
@@ -2737,7 +2736,7 @@ class PeftModelForSeq2SeqLM(PeftModel):
                 )
                 kwargs["attention_mask"] = torch.cat((prefix_attention_mask, attention_mask), dim=1)
 
-            prompts = self.get_prompt(batch_size=batch_size)
+            prompts = self.get_prompt(batch_size=batch_size, task_ids=task_ids)
             prompts = prompts.to(inputs_embeds.dtype)
             inputs_embeds = torch.cat((prompts[:, : peft_config.num_virtual_tokens], inputs_embeds), dim=1)
 
@@ -3034,6 +3033,14 @@ class PeftModelForTokenClassification(PeftModel):
             prompts = self.get_prompt(batch_size=batch_size, task_ids=task_ids)
             prompts = prompts.to(inputs_embeds.dtype)
             inputs_embeds = torch.cat((prompts, inputs_embeds), dim=1)
+            if labels is not None:
+                kwargs["labels"] = torch.cat(
+                    (
+                        torch.full((batch_size, peft_config.num_virtual_tokens), -100, dtype=labels.dtype, device=labels.device),
+                        labels,
+                    ),
+                    dim=1,
+                )
             return self.base_model(inputs_embeds=inputs_embeds, **kwargs)
 
     def _prefix_tuning_forward(
@@ -3250,6 +3257,7 @@ class PeftModelForQuestionAnswering(PeftModel):
         kwargs.update(
             {
                 "attention_mask": attention_mask,
+                "task_ids": task_ids,
                 "start_positions": start_positions,
                 "end_positions": end_positions,
                 "output_attentions": output_attentions,
@@ -3271,9 +3279,13 @@ class PeftModelForQuestionAnswering(PeftModel):
                 ).long()
             if inputs_embeds is None:
                 inputs_embeds = self.word_embeddings(input_ids)
-            prompts = self.get_prompt(batch_size=batch_size)
+            prompts = self.get_prompt(batch_size=batch_size, task_ids=task_ids)
             prompts = prompts.to(inputs_embeds.dtype)
             inputs_embeds = torch.cat((prompts, inputs_embeds), dim=1)
+            if start_positions is not None:
+                kwargs["start_positions"] = start_positions + peft_config.num_virtual_tokens
+            if end_positions is not None:
+                kwargs["end_positions"] = end_positions + peft_config.num_virtual_tokens
             return self.base_model(inputs_embeds=inputs_embeds, **kwargs)
 
     def _prefix_tuning_forward(
@@ -3301,6 +3313,10 @@ class PeftModelForQuestionAnswering(PeftModel):
                 get_transformers_cache_name(): past_key_values,
             }
         )
+        if start_positions is not None:
+            start_positions = start_positions + peft_config.num_virtual_tokens
+        if end_positions is not None:
+            end_positions = end_positions + peft_config.num_virtual_tokens
         if check_cache_in_signature(self.base_model.forward):
             return self.base_model(start_positions=start_positions, end_positions=end_positions, **kwargs)
         else:
@@ -3442,7 +3458,7 @@ class PeftModelForFeatureExtraction(PeftModel):
         else:
             if inputs_embeds is None:
                 inputs_embeds = self.word_embeddings(input_ids)
-            prompts = self.get_prompt(batch_size=batch_size)
+            prompts = self.get_prompt(batch_size=batch_size, task_ids=task_ids)
             prompts = prompts.to(inputs_embeds.dtype)
             inputs_embeds = torch.cat((prompts, inputs_embeds), dim=1)
             return self.base_model(inputs_embeds=inputs_embeds, **kwargs)
