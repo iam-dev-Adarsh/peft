@@ -42,6 +42,8 @@ from transformers import (
     LlamaForCausalLM,
     LlamaModel,
 )
+from peft import PromptTuningConfig
+
 from transformers.pytorch_utils import Conv1D
 
 from peft import (
@@ -2605,6 +2607,67 @@ class TestPeftCustomModel(PeftCommonTester):
         model.merge_adapter()
         output_merged = model(inputs)
         assert torch.allclose(output_unmerged, output_merged, atol=1e-6, rtol=1e-5)
+
+    def test_prompt_learning_task_ids_and_disable_adapter(self):
+        # Regression test for https://github.com/huggingface/peft/issues/4309
+        # Covers TOKEN_CLS, QUESTION_ANS and FEATURE_EXTRACTION soft-prompt
+        # paths: task_ids must be forwarded, labels/start/end positions must
+        # account for the virtual tokens, and disable_adapter must not raise
+        # UnboundLocalError on these task heads.
+        import torch
+        from transformers import AutoConfig, BertForTokenClassification, BertForQuestionAnswering, BertModel
+        from peft import get_peft_model, PromptTuningConfig, TaskType
+
+        def tiny_config():
+            cfg = AutoConfig.from_pretrained("bert-base-cased")
+            cfg.vocab_size = 256
+            cfg.hidden_size = 32
+            cfg.num_attention_heads = 2
+            cfg.num_hidden_layers = 2
+            cfg.intermediate_size = 32
+            cfg.max_position_embeddings = 64
+            cfg.num_labels = 2
+            return cfg
+
+        torch.manual_seed(0)
+        num_virtual_tokens = 4
+
+        # TOKEN_CLS: task_ids + labels + disable_adapter
+        tokcls_cfg = tiny_config()
+        tokcls_base = BertForTokenClassification(tokcls_cfg)
+        tokcls = get_peft_model(tokcls_base, PromptTuningConfig(task_type=TaskType.TOKEN_CLS, num_virtual_tokens=num_virtual_tokens))
+        input_ids = torch.randint(0, 200, (2, 8))
+        attention_mask = torch.ones(2, 8)
+        labels = torch.randint(0, 2, (2, 8))
+        task_ids = torch.tensor([0, 0])
+        with tokcls.disable_adapter():
+            out = tokcls(input_ids=input_ids, attention_mask=attention_mask, labels=labels, task_ids=task_ids)
+            assert hasattr(out, "loss")
+            assert isinstance(out.loss, torch.Tensor)
+        out = tokcls(input_ids=input_ids, attention_mask=attention_mask, labels=labels, task_ids=task_ids)
+        assert hasattr(out, "loss")
+
+        # QUESTION_ANS: task_ids + start/end positions
+        qa_cfg = tiny_config()
+        qa_base = BertForQuestionAnswering(qa_cfg)
+        qa = get_peft_model(qa_base, PromptTuningConfig(task_type=TaskType.QUESTION_ANS, num_virtual_tokens=num_virtual_tokens))
+        input_ids = torch.randint(0, 200, (2, 10))
+        attention_mask = torch.ones(2, 10)
+        start_positions = torch.randint(0, 8, (2,))
+        end_positions = torch.randint(0, 8, (2,))
+        task_ids = torch.tensor([0, 0])
+        out = qa(input_ids=input_ids, attention_mask=attention_mask, start_positions=start_positions, end_positions=end_positions, task_ids=task_ids)
+        assert hasattr(out, "loss")
+
+        # FEATURE_EXTRACTION: task_ids
+        feat_cfg = tiny_config()
+        feat_base = BertModel(feat_cfg)
+        feat = get_peft_model(feat_base, PromptTuningConfig(task_type=TaskType.FEATURE_EXTRACTION, num_virtual_tokens=num_virtual_tokens))
+        input_ids = torch.randint(0, 200, (2, 8))
+        attention_mask = torch.ones(2, 8)
+        task_ids = torch.tensor([0, 0])
+        out = feat(input_ids=input_ids, attention_mask=attention_mask, task_ids=task_ids)
+        assert out.last_hidden_state.shape[1] == 8 + num_virtual_tokens
 
     @pytest.mark.parametrize("test_name, model_id, config_cls, config_kwargs", TEST_CASES)
     def test_attributes_parametrized(self, test_name, model_id, config_cls, config_kwargs):

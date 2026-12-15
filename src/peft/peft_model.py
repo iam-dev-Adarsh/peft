@@ -311,7 +311,7 @@ class PeftModel(PushToHubMixin, torch.nn.Module):
             save_embedding_layers (`Union[bool, str]`, *optional*, defaults to `"auto"`):
                 If `True`, save the embedding layers in addition to adapter weights. If `auto`, checks the common
                 embedding layers `peft.utils.other.EMBEDDING_LAYER_NAMES` in config's `target_modules` when available.
-                and automatically sets the boolean flag. This only works for ðŸ¤— transformers models.
+                and automatically sets the boolean flag. This only works for 🤗 transformers models.
             is_main_process (`bool`, *optional*):
                 Whether the process calling this is the main process or not. Will default to `True`. Will not save the
                 checkpoint if not on the main process, which is important for multi device setups (e.g. DDP).
@@ -487,7 +487,7 @@ class PeftModel(PushToHubMixin, torch.nn.Module):
 
         Args:
             model ([`torch.nn.Module`]):
-                The model to be adapted. For ðŸ¤— Transformers models, the model should be initialized with the
+                The model to be adapted. For 🤗 Transformers models, the model should be initialized with the
                 [`~transformers.PreTrainedModel.from_pretrained`].
             model_id (`str` or `os.PathLike`):
                 The name of the PEFT configuration to use. Can be either:
@@ -1031,17 +1031,16 @@ class PeftModel(PushToHubMixin, torch.nn.Module):
         was_disabled = self._adapters_disabled
         if self.peft_config[self.active_adapter].is_prompt_learning:
             try:
-                # TODO: consider replacing this patching of methods with a more robust mechanism: setting a flag and
-                # letting the underlying methods deal with it, same as how LoRA does it.
+                # Prompt-learning task heads (TOKEN_CLS, QUESTION_ANS, FEATURE_EXTRACTION) do not have
+                # their own prepare_inputs_for_generation, and the base classification models also lack it.
+                # Patch only forward; keep a flag so the base model path is used without trying to restore a
+                # non-existent prepare_inputs_for_generation.
                 old_forward = self.forward
                 self.forward = self.base_model.forward
-                old_prepare_inputs_for_generation = self.prepare_inputs_for_generation
-                self.prepare_inputs_for_generation = self.base_model.prepare_inputs_for_generation
                 self._adapters_disabled = True
                 yield
             finally:
                 self.forward = old_forward
-                self.prepare_inputs_for_generation = old_prepare_inputs_for_generation
                 self._adapters_disabled = was_disabled
 
         elif self.peft_config[self.active_adapter].is_adaption_prompt:
@@ -1867,7 +1866,7 @@ class PeftModel(PushToHubMixin, torch.nn.Module):
         """
         Merge the active adapters into the base model.
 
-        Merging is supported by most PEFT methods that add weights to the base model, like LoRA, IAÂ³, or OFT. For
+        Merging is supported by most PEFT methods that add weights to the base model, like LoRA, IA³, or OFT. For
         prompt learning methods (e.g. prompt tuning) and for adaption prompt, merging is not supported and a
         `TypeError` is raised.
 
@@ -1896,7 +1895,7 @@ class PeftModel(PushToHubMixin, torch.nn.Module):
         """
         Unmerge the adapters from the base model.
 
-        Unmerging is supported by most PEFT methods that add weights to the base model, like LoRA, IAÂ³, or OFT. For
+        Unmerging is supported by most PEFT methods that add weights to the base model, like LoRA, IA³, or OFT. For
         prompt learning methods (e.g. prompt tuning) and for adaption prompt, unmerging is not supported and a
         `TypeError` is raised.
 
@@ -3034,6 +3033,14 @@ class PeftModelForTokenClassification(PeftModel):
             prompts = self.get_prompt(batch_size=batch_size, task_ids=task_ids)
             prompts = prompts.to(inputs_embeds.dtype)
             inputs_embeds = torch.cat((prompts, inputs_embeds), dim=1)
+            if labels is not None:
+                kwargs["labels"] = torch.cat(
+                    (
+                        torch.full((batch_size, peft_config.num_virtual_tokens), -100, dtype=labels.dtype, device=labels.device),
+                        labels,
+                    ),
+                    dim=1,
+                )
             return self.base_model(inputs_embeds=inputs_embeds, **kwargs)
 
     def _prefix_tuning_forward(
@@ -3250,7 +3257,6 @@ class PeftModelForQuestionAnswering(PeftModel):
         kwargs.update(
             {
                 "attention_mask": attention_mask,
-
                 "task_ids": task_ids,
                 "start_positions": start_positions,
                 "end_positions": end_positions,
@@ -3276,6 +3282,10 @@ class PeftModelForQuestionAnswering(PeftModel):
             prompts = self.get_prompt(batch_size=batch_size, task_ids=task_ids)
             prompts = prompts.to(inputs_embeds.dtype)
             inputs_embeds = torch.cat((prompts, inputs_embeds), dim=1)
+            if start_positions is not None:
+                kwargs["start_positions"] = start_positions + peft_config.num_virtual_tokens
+            if end_positions is not None:
+                kwargs["end_positions"] = end_positions + peft_config.num_virtual_tokens
             return self.base_model(inputs_embeds=inputs_embeds, **kwargs)
 
     def _prefix_tuning_forward(
@@ -3303,6 +3313,10 @@ class PeftModelForQuestionAnswering(PeftModel):
                 get_transformers_cache_name(): past_key_values,
             }
         )
+        if start_positions is not None:
+            start_positions = start_positions + peft_config.num_virtual_tokens
+        if end_positions is not None:
+            end_positions = end_positions + peft_config.num_virtual_tokens
         if check_cache_in_signature(self.base_model.forward):
             return self.base_model(start_positions=start_positions, end_positions=end_positions, **kwargs)
         else:
